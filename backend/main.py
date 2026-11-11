@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import datetime
 from pathlib import Path
 import sqlite3
@@ -10,13 +12,18 @@ from pydantic import BaseModel, Field
 
 
 DATABASE_PATH = Path(__file__).parent / "stringing.db"
-LOCATIONS = {"Sheridan Centre", "Battaglia's", "Stoney Creek"}
+DEFAULT_LOCATIONS = ["Sheridan Centre", "Battaglia's", "Stoney Creek"]
 
 
 def get_connection() -> sqlite3.Connection:
     connection = sqlite3.connect(DATABASE_PATH)
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def location_exists(name: str) -> bool:
+    with get_connection() as connection:
+        return connection.execute("SELECT 1 FROM locations WHERE name = ?", (name,)).fetchone() is not None
 
 
 def initialize_database() -> None:
@@ -51,6 +58,9 @@ def initialize_database() -> None:
             )
             """
         )
+        connection.execute("CREATE TABLE IF NOT EXISTS locations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)")
+        for location in DEFAULT_LOCATIONS:
+            connection.execute("INSERT OR IGNORE INTO locations (name) VALUES (?)", (location,))
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)").fetchall()}
         if "racket_model" not in columns:
             connection.execute("ALTER TABLE jobs ADD COLUMN racket_model TEXT NOT NULL DEFAULT 'Racket model not provided'")
@@ -129,6 +139,14 @@ app.add_middleware(
 )
 
 
+class LocationCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class LocationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
 @app.on_event("startup")
 def startup() -> None:
     initialize_database()
@@ -164,6 +182,52 @@ def list_inventory() -> list[dict]:
             """
         ).fetchall()
     return [row_to_inventory(row) for row in rows]
+
+
+@app.get("/api/locations")
+def list_locations() -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute("SELECT id, name FROM locations ORDER BY name COLLATE NOCASE ASC").fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/locations", status_code=201)
+def create_location(payload: LocationCreate) -> dict:
+    name = payload.name.strip()
+    with get_connection() as connection:
+        try:
+            cursor = connection.execute("INSERT INTO locations (name) VALUES (?)", (name,))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="That location already exists.")
+        row = connection.execute("SELECT id, name FROM locations WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    return dict(row)
+
+
+@app.patch("/api/locations/{location_id}")
+def update_location(location_id: int, payload: LocationUpdate) -> dict:
+    name = payload.name.strip()
+    with get_connection() as connection:
+        current = connection.execute("SELECT id, name FROM locations WHERE id = ?", (location_id,)).fetchone()
+        if current is None:
+            raise HTTPException(status_code=404, detail="Location not found.")
+        try:
+            connection.execute("UPDATE locations SET name = ? WHERE id = ?", (name, location_id))
+            connection.execute("UPDATE jobs SET location = ? WHERE location = ?", (name, current["name"]))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="That location already exists.")
+        row = connection.execute("SELECT id, name FROM locations WHERE id = ?", (location_id,)).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/locations/{location_id}", status_code=204)
+def delete_location(location_id: int) -> None:
+    with get_connection() as connection:
+        location = connection.execute("SELECT name FROM locations WHERE id = ?", (location_id,)).fetchone()
+        if location is None:
+            raise HTTPException(status_code=404, detail="Location not found.")
+        if connection.execute("SELECT 1 FROM jobs WHERE location = ? LIMIT 1", (location["name"],)).fetchone():
+            raise HTTPException(status_code=409, detail="This location is used by existing jobs and cannot be deleted.")
+        connection.execute("DELETE FROM locations WHERE id = ?", (location_id,))
 
 
 class InventoryConsume(BaseModel):
@@ -271,7 +335,7 @@ def update_inventory(inventory_id: int, payload: InventoryUpdate) -> dict:
 def create_job(payload: JobCreate) -> list[dict]:
     if not payload.customer_name and not payload.phone_number:
         raise HTTPException(status_code=422, detail="Add a customer name or phone number.")
-    if payload.location not in LOCATIONS:
+    if not location_exists(payload.location):
         raise HTTPException(status_code=422, detail="Choose a valid pickup location.")
 
     created_at = datetime.now().isoformat(timespec="seconds")
@@ -313,7 +377,7 @@ def update_job(job_id: int, payload: JobUpdate) -> dict:
         updates.append("pickup_date = ?")
         values.append(payload.pickup_date)
     if payload.location is not None:
-        if payload.location not in LOCATIONS:
+        if not location_exists(payload.location):
             raise HTTPException(status_code=422, detail="Choose a valid pickup location.")
         updates.append("location = ?")
         values.append(payload.location)
