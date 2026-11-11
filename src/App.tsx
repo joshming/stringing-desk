@@ -118,6 +118,15 @@ export default function App() {
 
   const selectedCustomer = pastCustomers.find(([key]) => key === selectedCustomerKey)?.[1]
   const selectedCustomerJobs = selectedCustomer ? jobs.filter((job) => (job.customer_name || '').toLowerCase() === selectedCustomer.customer_name.toLowerCase() && (job.phone_number || '') === selectedCustomer.phone_number).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 3) : []
+  const customerRevenue = useMemo(() => {
+    const revenue = new Map<string, number>()
+    jobs.forEach((job) => {
+      const key = `${(job.customer_name || '').toLowerCase()}|${job.phone_number || ''}`
+      revenue.set(key, (revenue.get(key) || 0) + job.total)
+    })
+    return revenue
+  }, [jobs])
+  const totalCustomerRevenue = jobs.reduce((total, job) => total + job.total, 0)
 
   const updateForm = (key: 'customer_name' | 'phone_number' | 'pickup_date' | 'location' | 'notes', value: string) => setForm((current) => ({ ...current, [key]: value }))
   const updateRacket = (index: number, key: keyof StringingItem, value: string) => setForm((current) => ({ ...current, rackets: current.rackets.map((racket, racketIndex) => racketIndex === index ? { ...racket, [key]: value } : racket) }))
@@ -224,6 +233,7 @@ export default function App() {
     <main className="page">
       <section className="intro"><div><p className="eyebrow">{activeTab === 'jobs' ? 'WORKSPACE / TODAY' : activeTab === 'inventory' ? 'STOCKROOM / INVENTORY' : activeTab === 'customers' ? 'CUSTOMER DIRECTORY' : 'SETTINGS / LOCATIONS'}</p><h1>{activeTab === 'jobs' ? 'Keep every racket moving.' : activeTab === 'inventory' ? 'Know what is on hand.' : activeTab === 'customers' ? 'Know your regulars.' : 'Choose where jobs happen.'}</h1><p className="intro-copy">{activeTab === 'jobs' ? 'A clear view of customers, setups, and pickups — all in one place.' : activeTab === 'inventory' ? 'Manage your strings and colours before taking on the next job.' : activeTab === 'customers' ? 'Select a customer to see their most recent stringing history.' : 'Manage the pickup and drop-off locations available to your customers.'}</p></div><div className="date-stamp"><CalendarDays size={17} /><span>{new Intl.DateTimeFormat('en-CA', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</span></div></section>
       {error && <div className="alert"><span>{error}</span><button onClick={() => setError('')}><X size={16} /></button></div>}
+      {activeTab === 'customers' && <section className="customer-revenue-section"><div><p className="eyebrow">REVENUE OVERVIEW</p><h2>Total customer revenue <strong>${totalCustomerRevenue.toFixed(2)}</strong></h2></div><div className="customer-revenue-list">{pastCustomers.map(([key, customer]) => <div className="customer-revenue-row" key={key}><span>{customer.customer_name || customer.phone_number}</span><strong>${(customerRevenue.get(key) || 0).toFixed(2)}</strong></div>)}</div></section>}
       {activeTab === 'locations' ? <LocationsPanel locations={locations} locationName={locationName} setLocationName={setLocationName} editingLocationId={editingLocationId} editingLocationName={editingLocationName} setEditingLocationName={setEditingLocationName} onAdd={addLocation} onStartEdit={startLocationEdit} onSave={saveLocationEdit} onCancel={() => setEditingLocationId(null)} onRemove={removeLocation} /> : activeTab === 'jobs' ? <section className="dashboard-grid">
         <form className="card form-card" onSubmit={submit}>
           <div className="card-heading"><div><p className="eyebrow">NEW ENTRY</p><h2>Add a stringing job</h2></div><div className="heading-icon"><Plus size={18} /></div></div>
