@@ -68,14 +68,22 @@ class JobUpdate(BaseModel):
     location: str | None = None
 
 
-class InventoryCreate(BaseModel):
-    string_name: str = Field(min_length=1, max_length=120)
+class InventoryString(BaseModel):
+    brand: str = Field(min_length=1, max_length=50)
+    model: str = Field(min_length=1, max_length=69)
     colours: list[str] = Field(min_length=1, max_length=30)
 
 
-class InventoryUpdate(BaseModel):
-    string_name: str = Field(min_length=1, max_length=120)
-    colours: list[str] = Field(min_length=1, max_length=30)
+def clean_string(payload: InventoryString) -> tuple[str, str, str, list[str]]:
+    """Return the brand, model, full name and colours, tidied."""
+    brand = " ".join(payload.brand.split())
+    model = " ".join(payload.model.split())
+    if not brand or not model:
+        raise HTTPException(status_code=422, detail="Add a brand and a model.")
+    by_key = {colour.strip().casefold(): colour.strip() for colour in payload.colours if colour.strip()}
+    if not by_key:
+        raise HTTPException(status_code=422, detail="Add at least one colour.")
+    return brand, model, f"{brand} {model}", sorted(by_key.values(), key=str.casefold)
 
 
 def row_to_job(row: dict) -> dict:
@@ -294,18 +302,31 @@ async def set_reel_size(inventory_id: int, payload: ReelSize, db: Database) -> d
 
 
 @app.post("/api/inventory", status_code=201)
-async def create_inventory(payload: InventoryCreate, db: Database) -> dict:
-    string_name = payload.string_name.strip()
-    colours = sorted({colour.strip() for colour in payload.colours if colour.strip()}, key=str.casefold)
-    if not colours:
-        raise HTTPException(status_code=422, detail="Add at least one colour.")
+async def create_inventory(payload: InventoryString, db: Database) -> dict:
+    """Add a string. If that brand and model already exist, add the new colours to it."""
+    brand, model, string_name, colours = clean_string(payload)
+    existing = await db.prepare("SELECT id, colours FROM inventory WHERE string_name = ? COLLATE NOCASE").bind(string_name).first()
+    if existing is not None:
+        saved = json.loads(existing["colours"])
+        known = {colour.casefold() for colour in saved}
+        added = [colour for colour in colours if colour.casefold() not in known]
+        if not added:
+            raise HTTPException(status_code=409, detail="That string and colour are already in inventory.")
+        await db.prepare(
+            # Also fills in the brand on a string saved before brands were stored.
+            """
+            UPDATE inventory SET colours = ?1, model = CASE brand WHEN '' THEN ?3 ELSE model END, brand = CASE brand WHEN '' THEN ?2 ELSE brand END
+            WHERE id = ?4
+            """
+        ).bind(json.dumps(sorted(saved + added, key=str.casefold)), brand, model, existing["id"]).run()
+        return await get_inventory(db, existing["id"])
     try:
-        row = await db.prepare("INSERT INTO inventory (string_name, colours) VALUES (?, ?) RETURNING *").bind(string_name, json.dumps(colours)).first()
+        row = await db.prepare("INSERT INTO inventory (string_name, brand, model, colours) VALUES (?, ?, ?, ?) RETURNING id").bind(string_name, brand, model, json.dumps(colours)).first()
     except Exception as error:
         if is_duplicate(error):
             raise HTTPException(status_code=409, detail="That string is already in inventory.")
         raise
-    return row_to_inventory(row)
+    return await get_inventory(db, row["id"])
 
 
 @app.delete("/api/inventory/{inventory_id}", status_code=204)
@@ -316,18 +337,17 @@ async def delete_inventory(inventory_id: int, db: Database) -> None:
 
 
 @app.patch("/api/inventory/{inventory_id}")
-async def update_inventory(inventory_id: int, payload: InventoryUpdate, db: Database) -> dict:
-    string_name = payload.string_name.strip()
-    colours = sorted({colour.strip() for colour in payload.colours if colour.strip()}, key=str.casefold)
-    if not colours:
-        raise HTTPException(status_code=422, detail="Add at least one colour.")
+async def update_inventory(inventory_id: int, payload: InventoryString, db: Database) -> dict:
+    brand, model, string_name, colours = clean_string(payload)
+    if await db.prepare("SELECT 1 FROM inventory WHERE string_name = ? COLLATE NOCASE AND id <> ?").bind(string_name, inventory_id).first() is not None:
+        raise HTTPException(status_code=409, detail="That string is already in inventory.")
     try:
         # A batch is one transaction. Jobs go first, while the old name can still be looked up.
         await db.batch([
             db.prepare(
                 "UPDATE jobs SET string_name = ? WHERE uses_inventory = 1 AND string_name = (SELECT string_name FROM inventory WHERE id = ?)"
             ).bind(string_name, inventory_id),
-            db.prepare("UPDATE inventory SET string_name = ?, colours = ? WHERE id = ?").bind(string_name, json.dumps(colours), inventory_id),
+            db.prepare("UPDATE inventory SET string_name = ?, brand = ?, model = ?, colours = ? WHERE id = ?").bind(string_name, brand, model, json.dumps(colours), inventory_id),
         ])
     except Exception as error:
         if is_duplicate(error):

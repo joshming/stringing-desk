@@ -27,6 +27,7 @@ TABLES: dict[str, dict[str, object]] = {
         "uses_inventory": 1, "status": None, "notes": None, "created_at": None,
     },
 }
+BRAND_MIGRATION = Path(__file__).resolve().parent.parent / "backend/migrations/0004_brand_model.sql"
 # D1 rejects SQL statements larger than 100,000 bytes.
 MAX_STATEMENT_BYTES = 100_000
 
@@ -89,6 +90,9 @@ def main() -> None:
             lines.append("-- Replace the default locations with yours.\nDELETE FROM locations;")
         for table, rows in data.items():
             lines += [insert_statement(source, table, row) for row in rows or []]
+        # Old databases have no brand or model, so split the names as the migration does.
+        migration = BRAND_MIGRATION.read_text(encoding="utf-8")
+        lines.append(migration[migration.index("UPDATE inventory SET model"):])
     except sqlite3.DatabaseError as error:
         sys.exit(f"Error: could not read {args.database}: {error}")
     finally:
