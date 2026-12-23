@@ -138,9 +138,16 @@
 .job-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 430px), 1fr)); }
 .locations-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 .customer-history { grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
-.inventory-list { columns: 340px; column-gap: 28px; align-content: start; }
-.inventory-list .inventory-item { break-inside: avoid; }
-.brand-group h3, .brand-hint { break-after: avoid; }
+.inventory-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 8px 28px; align-items: start; align-content: start; }
+.brand-group { min-width: 0; padding-top: 0; }
+.brand-group h3 .brand-toggle { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; color: inherit; font: inherit; padding: 4px 0; text-align: left; }
+.brand-group h3 .brand-toggle span { margin-left: auto; }
+.brand-pages { display: grid; grid-template-columns: minmax(0, 1fr); }
+.brand-page { grid-area: 1 / 1; }
+.brand-page.is-hidden { visibility: hidden; }
+.brand-group .pagination { border-top: 0; padding: 10px 0 4px; }
+.reel-colour { width: 64px; }
+.reel-cost-input { width: 68px; }
 .job-list > .empty-state, .locations-list > p, .customer-history > .empty-state, .history-heading { grid-column: 1 / -1; }
 .job-card { padding: 14px 0; }
 .job-meta { margin-top: 10px; gap: 6px 12px; }
@@ -154,6 +161,5 @@
   .dashboard-grid { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); gap: 18px; }
   .inventory-layout { grid-template-columns: 280px minmax(0, 1fr); }
   .inventory-list { margin-top: 0; border-top: 0; }
-  .inventory-list .brand-group:first-child { padding-top: 0; }
   .customer-list { max-height: max(320px, calc(100vh - 450px)); overflow-y: auto; }
 }
