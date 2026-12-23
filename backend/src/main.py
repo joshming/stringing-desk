@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from workers import asgi
 
 
-REEL_CAPACITY = 20
+DEFAULT_REEL_SIZE = 20
 
 # Tables are defined in backend/migrations.
 INVENTORY_SELECT = """
@@ -21,7 +21,8 @@ INVENTORY_SELECT = """
         WHERE j.string_name = i.string_name AND j.uses_inventory = 1
         GROUP BY j.colour
       )
-    ), '{}') AS used_by_colour
+    ), '{}') AS used_by_colour,
+    (SELECT COALESCE(SUM(cost_cents), 0) FROM past_reels p WHERE p.inventory_id = i.id) AS past_cost_cents
     FROM inventory i
 """
 
@@ -87,15 +88,24 @@ def row_to_job(row: dict) -> dict:
 def row_to_inventory(row: dict) -> dict:
     inventory = dict(row)
     inventory["colours"] = json.loads(inventory["colours"])
-    inventory["reel_capacity"] = REEL_CAPACITY
     usage = inventory.pop("used_by_colour", "{}")
     manual_usage = inventory.pop("manual_used_by_colour", "{}")
     inventory["used_by_colour"] = json.loads(usage) if isinstance(usage, str) else usage
     inventory["manual_used_by_colour"] = json.loads(manual_usage) if isinstance(manual_usage, str) else manual_usage
-    inventory["remaining_by_colour"] = {
-        colour: max(0, REEL_CAPACITY - int(inventory["used_by_colour"].get(colour, 0)) - int(inventory["manual_used_by_colour"].get(colour, 0)))
-        for colour in inventory["colours"]
-    }
+    reels = json.loads(inventory.pop("reels_by_colour"))
+    inventory["size_by_colour"] = {}
+    inventory["remaining_by_colour"] = {}
+    inventory["cost_by_colour"] = {}
+    for colour in inventory["colours"]:
+        reel = reels.get(colour, {})
+        size = int(reel.get("size", DEFAULT_REEL_SIZE))
+        used = int(inventory["used_by_colour"].get(colour, 0)) + int(inventory["manual_used_by_colour"].get(colour, 0))
+        inventory["size_by_colour"][colour] = size
+        cost_cents = reel.get("cost_cents")
+        inventory["cost_by_colour"][colour] = None if cost_cents is None else cost_cents / 100
+        inventory["remaining_by_colour"][colour] = max(0, size - (used - int(reel.get("start", 0))))
+    current_cents = sum(reel.get("cost_cents") or 0 for reel in reels.values())
+    inventory["total_spent"] = (inventory.pop("past_cost_cents", 0) + current_cents) / 100
     return inventory
 
 
@@ -185,30 +195,101 @@ async def delete_location(location_id: int, db: Database) -> None:
         raise HTTPException(status_code=409, detail="This location is used by existing jobs and cannot be deleted.")
 
 
-class InventoryConsume(BaseModel):
+class InventoryColour(BaseModel):
     colour: str = Field(min_length=1, max_length=80)
 
 
-@app.post("/api/inventory/{inventory_id}/consume")
-async def consume_inventory(inventory_id: int, payload: InventoryConsume, db: Database) -> dict:
+class ReelSize(InventoryColour):
+    size: int = Field(ge=1, le=500)
+
+
+class ReelCost(InventoryColour):
+    cost: float | None = Field(default=None, ge=0, le=10000)
+
+
+def to_cents(cost: float | None) -> int:
+    # -1 stands for "not known"; the SQL turns it into NULL, which json_patch removes.
+    return -1 if cost is None else round(cost * 100)
+
+
+# SQL for one colour (?1) of an inventory row: every use so far, and its current reel.
+USED_COUNT = """(
+  COALESCE((SELECT value FROM json_each(inventory.manual_used_by_colour) WHERE key = ?1), 0) + (
+    SELECT COUNT(*) FROM jobs j
+    WHERE j.string_name = inventory.string_name AND j.colour = ?1 AND j.uses_inventory = 1
+  )
+)"""
+REEL_SIZE = f"COALESCE((SELECT json_extract(value, '$.size') FROM json_each(inventory.reels_by_colour) WHERE key = ?1), {DEFAULT_REEL_SIZE})"
+REEL_COST = "(SELECT json_extract(value, '$.cost_cents') FROM json_each(inventory.reels_by_colour) WHERE key = ?1)"
+REEL_START = "COALESCE((SELECT json_extract(value, '$.start') FROM json_each(inventory.reels_by_colour) WHERE key = ?1), 0)"
+
+
+async def get_inventory_colour(db: Any, inventory_id: int, colour: str) -> None:
     item = await get_inventory(db, inventory_id)
-    if payload.colour not in item["colours"]:
+    if colour not in item["colours"]:
         raise HTTPException(status_code=422, detail="That colour is not in this inventory item.")
+
+
+@app.post("/api/inventory/{inventory_id}/consume")
+async def consume_inventory(inventory_id: int, payload: InventoryColour, db: Database) -> dict:
+    await get_inventory_colour(db, inventory_id, payload.colour)
     # The stock check and the increment are one statement, so simultaneous clicks cannot oversell a reel.
     manual_count = "COALESCE((SELECT value FROM json_each(inventory.manual_used_by_colour) WHERE key = ?1), 0)"
     updated = await db.prepare(
         f"""
         UPDATE inventory
         SET manual_used_by_colour = json_patch(manual_used_by_colour, json_object(?1, {manual_count} + 1))
-        WHERE id = ?2 AND {manual_count} + (
-          SELECT COUNT(*) FROM jobs j
-          WHERE j.string_name = inventory.string_name AND j.colour = ?1 AND j.uses_inventory = 1
-        ) < {REEL_CAPACITY}
+        WHERE id = ?2 AND {USED_COUNT} - {REEL_START} < {REEL_SIZE}
         RETURNING id
         """
     ).bind(payload.colour, inventory_id).first()
     if updated is None:
         raise HTTPException(status_code=409, detail="No strings remain for that colour.")
+    return await get_inventory(db, inventory_id)
+
+
+@app.post("/api/inventory/{inventory_id}/restock")
+async def restock_inventory(inventory_id: int, payload: ReelCost, db: Database) -> dict:
+    """Open a new reel of the same size. Anything left on the old one is dropped."""
+    await get_inventory_colour(db, inventory_id, payload.colour)
+    # One transaction: the old reel is recorded before it is replaced.
+    await db.batch([
+        db.prepare(
+            f"""
+            INSERT INTO past_reels (inventory_id, colour, size, cost_cents, replaced_at)
+            SELECT id, ?1, {REEL_SIZE}, {REEL_COST}, ?3 FROM inventory WHERE id = ?2
+            """
+        ).bind(payload.colour, inventory_id, datetime.now().isoformat(timespec="seconds")),
+        db.prepare(
+            f"""
+            UPDATE inventory
+            SET reels_by_colour = json_patch(reels_by_colour, json_object(?1, json_object(
+              'size', {REEL_SIZE}, 'start', {USED_COUNT}, 'cost_cents', NULLIF(?3, -1))))
+            WHERE id = ?2
+            """
+        ).bind(payload.colour, inventory_id, to_cents(payload.cost)),
+    ])
+    return await get_inventory(db, inventory_id)
+
+
+@app.put("/api/inventory/{inventory_id}/reel-cost")
+async def set_reel_cost(inventory_id: int, payload: ReelCost, db: Database) -> dict:
+    """Record or clear what the current reel cost."""
+    await get_inventory_colour(db, inventory_id, payload.colour)
+    await db.prepare(
+        "UPDATE inventory SET reels_by_colour = json_patch(reels_by_colour, json_object(?1, json_object('cost_cents', NULLIF(?2, -1)))) WHERE id = ?3"
+    ).bind(payload.colour, to_cents(payload.cost), inventory_id).run()
+    return await get_inventory(db, inventory_id)
+
+
+@app.put("/api/inventory/{inventory_id}/reel-size")
+async def set_reel_size(inventory_id: int, payload: ReelSize, db: Database) -> dict:
+    """Change how many strings the current reel gives."""
+    await get_inventory_colour(db, inventory_id, payload.colour)
+    # json_patch merges, so the reel keeps its start.
+    await db.prepare(
+        "UPDATE inventory SET reels_by_colour = json_patch(reels_by_colour, json_object(?1, json_object('size', ?2))) WHERE id = ?3"
+    ).bind(payload.colour, payload.size, inventory_id).run()
     return await get_inventory(db, inventory_id)
 
 

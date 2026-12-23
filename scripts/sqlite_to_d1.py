@@ -19,7 +19,7 @@ import sys
 # None means the column is required.
 TABLES: dict[str, dict[str, object]] = {
     "locations": {"id": None, "name": None},
-    "inventory": {"id": None, "string_name": None, "colours": None, "manual_used_by_colour": "{}"},
+    "inventory": {"id": None, "string_name": None, "colours": None, "manual_used_by_colour": "{}", "reels_by_colour": "{}"},
     "jobs": {
         "id": None, "customer_name": None, "phone_number": None,
         "racket_model": "Racket model not provided", "string_name": None, "colour": None,
