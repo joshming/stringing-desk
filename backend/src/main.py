@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from typing import Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
+from workers import asgi
+
+
+REEL_CAPACITY = 20
+
+# Tables are defined in backend/migrations.
+INVENTORY_SELECT = """
+    SELECT i.*, COALESCE((
+      SELECT json_group_object(colour, usage_count)
+      FROM (
+        SELECT j.colour, COUNT(*) AS usage_count
+        FROM jobs j
+        WHERE j.string_name = i.string_name AND j.uses_inventory = 1
+        GROUP BY j.colour
+      )
+    ), '{}') AS used_by_colour
+    FROM inventory i
+"""
+
+
+async def get_database(request: Request) -> Any:
+    return request.scope["env"].DB
+
+
+# The Cloudflare D1 database, bound as DB in wrangler.toml.
+Database = Annotated[Any, Depends(get_database)]
+
+
+async def location_exists(db: Any, name: str) -> bool:
+    return await db.prepare("SELECT 1 FROM locations WHERE name = ?").bind(name).first() is not None
+
+
+def is_duplicate(error: Exception) -> bool:
+    return "UNIQUE constraint failed" in str(error)
+
+
+class StringingItem(BaseModel):
+    racket_model: str = Field(min_length=1, max_length=120)
+    string_name: str = Field(min_length=1, max_length=120)
+    colour: str = Field(min_length=1, max_length=80)
+    tension: str = Field(min_length=1, max_length=40)
+    total: float = Field(ge=0)
+    uses_inventory: bool = True
+
+
+class JobCreate(BaseModel):
+    customer_name: str | None = Field(default=None, max_length=120)
+    phone_number: str | None = Field(default=None, max_length=40)
+    items: list[StringingItem] = Field(min_length=1, max_length=20)
+    pickup_date: str = Field(min_length=1, max_length=20)
+    location: str
+    notes: str = Field(default="", max_length=2000)
+
+
+class JobUpdate(BaseModel):
+    status: Literal["Open", "Complete"] | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    pickup_date: str | None = Field(default=None, min_length=1, max_length=20)
+    location: str | None = None
+
+
+class InventoryCreate(BaseModel):
+    string_name: str = Field(min_length=1, max_length=120)
+    colours: list[str] = Field(min_length=1, max_length=30)
+
+
+class InventoryUpdate(BaseModel):
+    string_name: str = Field(min_length=1, max_length=120)
+    colours: list[str] = Field(min_length=1, max_length=30)
+
+
+def row_to_job(row: dict) -> dict:
+    job = dict(row)
+    job["total"] = job.pop("total_cents") / 100
+    job["uses_inventory"] = bool(job["uses_inventory"])
+    return job
+
+
+def row_to_inventory(row: dict) -> dict:
+    inventory = dict(row)
+    inventory["colours"] = json.loads(inventory["colours"])
+    inventory["reel_capacity"] = REEL_CAPACITY
+    usage = inventory.pop("used_by_colour", "{}")
+    manual_usage = inventory.pop("manual_used_by_colour", "{}")
+    inventory["used_by_colour"] = json.loads(usage) if isinstance(usage, str) else usage
+    inventory["manual_used_by_colour"] = json.loads(manual_usage) if isinstance(manual_usage, str) else manual_usage
+    inventory["remaining_by_colour"] = {
+        colour: max(0, REEL_CAPACITY - int(inventory["used_by_colour"].get(colour, 0)) - int(inventory["manual_used_by_colour"].get(colour, 0)))
+        for colour in inventory["colours"]
+    }
+    return inventory
+
+
+app = FastAPI(title="Stringing Desk API")
+
+
+class LocationCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class LocationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/jobs")
+async def list_jobs(db: Database) -> list[dict]:
+    result = await db.prepare("SELECT * FROM jobs ORDER BY CASE WHEN status = 'Complete' THEN 1 ELSE 0 END ASC, pickup_date ASC, id DESC").run()
+    return [row_to_job(row) for row in result.results]
+
+
+@app.get("/api/inventory")
+async def list_inventory(db: Database) -> list[dict]:
+    result = await db.prepare(f"{INVENTORY_SELECT} ORDER BY i.string_name COLLATE NOCASE ASC").run()
+    return [row_to_inventory(row) for row in result.results]
+
+
+async def get_inventory(db: Any, inventory_id: int) -> dict:
+    row = await db.prepare(f"{INVENTORY_SELECT} WHERE i.id = ?").bind(inventory_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Inventory item not found.")
+    return row_to_inventory(row)
+
+
+@app.get("/api/locations")
+async def list_locations(db: Database) -> list[dict]:
+    result = await db.prepare("SELECT id, name FROM locations ORDER BY name COLLATE NOCASE ASC").run()
+    return [dict(row) for row in result.results]
+
+
+@app.post("/api/locations", status_code=201)
+async def create_location(payload: LocationCreate, db: Database) -> dict:
+    name = payload.name.strip()
+    try:
+        row = await db.prepare("INSERT INTO locations (name) VALUES (?) RETURNING id, name").bind(name).first()
+    except Exception as error:
+        if is_duplicate(error):
+            raise HTTPException(status_code=409, detail="That location already exists.")
+        raise
+    return dict(row)
+
+
+@app.patch("/api/locations/{location_id}")
+async def update_location(location_id: int, payload: LocationUpdate, db: Database) -> dict:
+    name = payload.name.strip()
+    try:
+        # A batch is one transaction. Jobs go first, while the old name can still be looked up.
+        _, updated = await db.batch([
+            db.prepare("UPDATE jobs SET location = ? WHERE location = (SELECT name FROM locations WHERE id = ?)").bind(name, location_id),
+            db.prepare("UPDATE locations SET name = ? WHERE id = ? RETURNING id, name").bind(name, location_id),
+        ])
+    except Exception as error:
+        if is_duplicate(error):
+            raise HTTPException(status_code=409, detail="That location already exists.")
+        raise
+    if not updated.results:
+        raise HTTPException(status_code=404, detail="Location not found.")
+    return dict(updated.results[0])
+
+
+@app.delete("/api/locations/{location_id}", status_code=204)
+async def delete_location(location_id: int, db: Database) -> None:
+    deleted = await db.prepare(
+        """
+        DELETE FROM locations
+        WHERE id = ? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.location = locations.name)
+        RETURNING id
+        """
+    ).bind(location_id).first()
+    if deleted is None:
+        if await db.prepare("SELECT 1 FROM locations WHERE id = ?").bind(location_id).first() is None:
+            raise HTTPException(status_code=404, detail="Location not found.")
+        raise HTTPException(status_code=409, detail="This location is used by existing jobs and cannot be deleted.")
+
+
+class InventoryConsume(BaseModel):
+    colour: str = Field(min_length=1, max_length=80)
+
+
+@app.post("/api/inventory/{inventory_id}/consume")
+async def consume_inventory(inventory_id: int, payload: InventoryConsume, db: Database) -> dict:
+    item = await get_inventory(db, inventory_id)
+    if payload.colour not in item["colours"]:
+        raise HTTPException(status_code=422, detail="That colour is not in this inventory item.")
+    # The stock check and the increment are one statement, so simultaneous clicks cannot oversell a reel.
+    manual_count = "COALESCE((SELECT value FROM json_each(inventory.manual_used_by_colour) WHERE key = ?1), 0)"
+    updated = await db.prepare(
+        f"""
+        UPDATE inventory
+        SET manual_used_by_colour = json_patch(manual_used_by_colour, json_object(?1, {manual_count} + 1))
+        WHERE id = ?2 AND {manual_count} + (
+          SELECT COUNT(*) FROM jobs j
+          WHERE j.string_name = inventory.string_name AND j.colour = ?1 AND j.uses_inventory = 1
+        ) < {REEL_CAPACITY}
+        RETURNING id
+        """
+    ).bind(payload.colour, inventory_id).first()
+    if updated is None:
+        raise HTTPException(status_code=409, detail="No strings remain for that colour.")
+    return await get_inventory(db, inventory_id)
+
+
+@app.post("/api/inventory", status_code=201)
+async def create_inventory(payload: InventoryCreate, db: Database) -> dict:
+    string_name = payload.string_name.strip()
+    colours = sorted({colour.strip() for colour in payload.colours if colour.strip()}, key=str.casefold)
+    if not colours:
+        raise HTTPException(status_code=422, detail="Add at least one colour.")
+    try:
+        row = await db.prepare("INSERT INTO inventory (string_name, colours) VALUES (?, ?) RETURNING *").bind(string_name, json.dumps(colours)).first()
+    except Exception as error:
+        if is_duplicate(error):
+            raise HTTPException(status_code=409, detail="That string is already in inventory.")
+        raise
+    return row_to_inventory(row)
+
+
+@app.delete("/api/inventory/{inventory_id}", status_code=204)
+async def delete_inventory(inventory_id: int, db: Database) -> None:
+    deleted = await db.prepare("DELETE FROM inventory WHERE id = ? RETURNING id").bind(inventory_id).first()
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Inventory item not found.")
+
+
+@app.patch("/api/inventory/{inventory_id}")
+async def update_inventory(inventory_id: int, payload: InventoryUpdate, db: Database) -> dict:
+    string_name = payload.string_name.strip()
+    colours = sorted({colour.strip() for colour in payload.colours if colour.strip()}, key=str.casefold)
+    if not colours:
+        raise HTTPException(status_code=422, detail="Add at least one colour.")
+    try:
+        # A batch is one transaction. Jobs go first, while the old name can still be looked up.
+        await db.batch([
+            db.prepare(
+                "UPDATE jobs SET string_name = ? WHERE uses_inventory = 1 AND string_name = (SELECT string_name FROM inventory WHERE id = ?)"
+            ).bind(string_name, inventory_id),
+            db.prepare("UPDATE inventory SET string_name = ?, colours = ? WHERE id = ?").bind(string_name, json.dumps(colours), inventory_id),
+        ])
+    except Exception as error:
+        if is_duplicate(error):
+            raise HTTPException(status_code=409, detail="That string is already in inventory.")
+        raise
+    return await get_inventory(db, inventory_id)
+
+
+@app.post("/api/jobs", status_code=201)
+async def create_job(payload: JobCreate, db: Database) -> list[dict]:
+    if not payload.customer_name and not payload.phone_number:
+        raise HTTPException(status_code=422, detail="Add a customer name or phone number.")
+    if not await location_exists(db, payload.location):
+        raise HTTPException(status_code=422, detail="Choose a valid pickup location.")
+
+    created_at = datetime.now().isoformat(timespec="seconds")  # UTC on Cloudflare
+    customer_name = payload.customer_name.strip() or None if payload.customer_name else None
+    phone_number = payload.phone_number.strip() or None if payload.phone_number else None
+    insert = db.prepare(
+        """
+        INSERT INTO jobs
+          (customer_name, phone_number, racket_model, string_name, colour, tension,
+           pickup_date, location, total_cents, uses_inventory, status, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?, ?)
+        RETURNING *
+        """
+    )
+    # A batch is one transaction: either every racket is saved or none are.
+    results = await db.batch([
+        insert.bind(customer_name, phone_number, item.racket_model.strip(), item.string_name.strip(),
+                    item.colour.strip(), item.tension.strip(), payload.pickup_date, payload.location,
+                    round(item.total * 100), int(item.uses_inventory), payload.notes.strip(), created_at)
+        for item in payload.items
+    ])
+    return [row_to_job(row) for result in results for row in result.results]
+
+
+@app.patch("/api/jobs/{job_id}")
+async def update_job(job_id: int, payload: JobUpdate, db: Database) -> dict:
+    updates = []
+    values = []
+    if payload.status is not None:
+        updates.append("status = ?")
+        values.append(payload.status)
+    if payload.notes is not None:
+        updates.append("notes = ?")
+        values.append(payload.notes.strip())
+    if payload.pickup_date is not None:
+        updates.append("pickup_date = ?")
+        values.append(payload.pickup_date)
+    if payload.location is not None:
+        if not await location_exists(db, payload.location):
+            raise HTTPException(status_code=422, detail="Choose a valid pickup location.")
+        updates.append("location = ?")
+        values.append(payload.location)
+    if not updates:
+        raise HTTPException(status_code=400, detail="No changes supplied.")
+
+    row = await db.prepare(f"UPDATE jobs SET {', '.join(updates)} WHERE id = ? RETURNING *").bind(*values, job_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return row_to_job(row)
+
+
+# Cloudflare starts the Worker from this name.
+Default = asgi.entrypoint(app)

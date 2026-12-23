@@ -24,7 +24,7 @@ type Customer = { customer_name: string; phone_number: string }
 type Location = { id: number; name: string }
 type FormState = { customer_name: string; phone_number: string; pickup_date: string; location: string; notes: string; rackets: StringingItem[] }
 
-const API_URL = 'http://localhost:8000/api'
+const API_URL = '/api'
 const defaultLocations = ['Sheridan Centre', "Battaglia's", 'Stoney Creek']
 const newRacket = (): StringingItem => ({ racket_model: '', string_name: '', colour: '', tension: '', total: '', uses_inventory: true })
 const blankForm: FormState = { customer_name: '', phone_number: '', pickup_date: '', location: defaultLocations[0], notes: '', rackets: [newRacket()] }
@@ -70,11 +70,15 @@ export default function App() {
       if (!jobsResponse.ok || !inventoryResponse.ok || !locationsResponse.ok) throw new Error('Could not load desk data')
       setJobs(await jobsResponse.json()); setInventory(await inventoryResponse.json()); setLocations(await locationsResponse.json())
     } catch {
-      setError('The desk could not connect to the API. Start FastAPI on port 8000.')
+      setError('The desk could not load your data. Refresh the page to try again.')
     } finally { setLoading(false) }
   }
 
   useEffect(() => { void loadJobs() }, [])
+  // Keep the form on a location that exists, since the defaults can be renamed or removed.
+  useEffect(() => {
+    if (locations.length > 0 && !locations.some((location) => location.name === form.location)) setForm((current) => ({ ...current, location: locations[0].name }))
+  }, [locations, form.location])
 
   const visibleJobs = useMemo(() => jobs.filter((job) => {
     const haystack = `${job.customer_name || ''} ${job.phone_number || ''} ${job.racket_model} ${job.string_name} ${job.colour} ${job.tension} ${job.location}`.toLowerCase()

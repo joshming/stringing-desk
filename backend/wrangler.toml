@@ -1,0 +1,17 @@
+name = "stringing-desk"
+main = "src/main.py"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["python_workers"]
+
+# The built React site. Only /api requests run Python.
+[assets]
+directory = "../dist"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "stringing-desk"
+# Replace with the ID printed by `npx wrangler d1 create stringing-desk`.
+# Local development works with this placeholder.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

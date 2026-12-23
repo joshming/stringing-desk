@@ -5,3 +5,14 @@ backend/__pycache__/
 backend/*.pyc
 backend/stringing.db
 backend/*.egg-info/
+.wrangler/
+backend/.venv-workers/
+backend/.python-runtime/
+backend/python_modules/
+backend/pylock.toml
+__pycache__/
+.dev.vars*
+*.tsbuildinfo
+# Exported customer data
+d1-import*.sql
+d1-backup*.sql

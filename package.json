@@ -5,16 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:api": "npm run build && cd backend && uv run --env-file uv.env pywrangler dev --port 8787",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "db:migrate:local": "wrangler d1 migrations apply stringing-desk --local -c backend/wrangler.toml",
+    "db:migrate:remote": "wrangler d1 migrations apply stringing-desk --remote -c backend/wrangler.toml",
+    "deploy": "npm run build && cd backend && uv run --env-file uv.env pywrangler deploy"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
-    "vite": "latest",
-    "typescript": "latest",
+    "lucide-react": "latest",
     "react": "latest",
     "react-dom": "latest",
-    "lucide-react": "latest"
+    "typescript": "latest",
+    "vite": "latest"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "wrangler": "^4.177.0"
+  }
 }
