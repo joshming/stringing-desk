@@ -68,6 +68,12 @@ class JobUpdate(BaseModel):
     location: str | None = None
 
 
+class CustomerNoteCreate(BaseModel):
+    customer_name: str = Field(default="", max_length=120)
+    phone_number: str = Field(default="", max_length=40)
+    note: str = Field(min_length=1, max_length=2000)
+
+
 class InventoryString(BaseModel):
     brand: str = Field(min_length=1, max_length=50)
     model: str = Field(min_length=1, max_length=69)
@@ -150,6 +156,34 @@ async def get_inventory(db: Any, inventory_id: int) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="Inventory item not found.")
     return row_to_inventory(row)
+
+
+@app.get("/api/customer-notes")
+async def list_customer_notes(db: Database) -> list[dict]:
+    result = await db.prepare("SELECT * FROM customer_notes ORDER BY id DESC").run()
+    return [dict(row) for row in result.results]
+
+
+@app.post("/api/customer-notes", status_code=201)
+async def create_customer_note(payload: CustomerNoteCreate, db: Database) -> dict:
+    customer_name = payload.customer_name.strip()
+    phone_number = payload.phone_number.strip()
+    note = payload.note.strip()
+    if not customer_name and not phone_number:
+        raise HTTPException(status_code=422, detail="Add a customer name or phone number.")
+    if not note:
+        raise HTTPException(status_code=422, detail="Write a note first.")
+    row = await db.prepare(
+        "INSERT INTO customer_notes (customer_name, phone_number, note, created_at) VALUES (?, ?, ?, ?) RETURNING *"
+    ).bind(customer_name, phone_number, note, datetime.now().isoformat(timespec="seconds")).first()
+    return dict(row)
+
+
+@app.delete("/api/customer-notes/{note_id}", status_code=204)
+async def delete_customer_note(note_id: int, db: Database) -> None:
+    deleted = await db.prepare("DELETE FROM customer_notes WHERE id = ? RETURNING id").bind(note_id).first()
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Note not found.")
 
 
 @app.get("/api/locations")
