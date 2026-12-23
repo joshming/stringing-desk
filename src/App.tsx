@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Check, CircleHelp, ClipboardList, MapPin, Pencil, Plus, Search, SlidersHorizontal, Trash2, UserRound, X } from 'lucide-react'
+import Metrics from './Metrics'
 
-type Job = {
+export type Job = {
   id: number
   customer_name: string | null
   phone_number: string | null
@@ -19,7 +20,7 @@ type Job = {
 }
 
 type StringingItem = { racket_model: string; string_name: string; colour: string; tension: string; total: string; uses_inventory: boolean }
-type InventoryItem = { id: number; string_name: string; brand: string; model: string; colours: string[]; used_by_colour: Record<string, number>; size_by_colour: Record<string, number>; cost_by_colour: Record<string, number | null>; total_spent: number; remaining_by_colour: Record<string, number> }
+export type InventoryItem = { id: number; string_name: string; brand: string; model: string; colours: string[]; used_by_colour: Record<string, number>; size_by_colour: Record<string, number>; cost_by_colour: Record<string, number | null>; total_spent: number; remaining_by_colour: Record<string, number> }
 type Customer = { customer_name: string; phone_number: string }
 type Location = { id: number; name: string }
 type FormState = { customer_name: string; phone_number: string; pickup_date: string; location: string; notes: string; rackets: StringingItem[] }
@@ -54,7 +55,7 @@ export default function App() {
   const [inventoryBrand, setInventoryBrand] = useState('')
   const [inventoryModel, setInventoryModel] = useState('')
   const [inventoryColours, setInventoryColours] = useState('')
-  const [activeTab, setActiveTab] = useState<'jobs' | 'inventory' | 'customers' | 'locations'>('jobs')
+  const [activeTab, setActiveTab] = useState<'jobs' | 'inventory' | 'customers' | 'locations' | 'metrics'>('jobs')
   const [locationName, setLocationName] = useState('')
   const [editingLocationId, setEditingLocationId] = useState<number | null>(null)
   const [editingLocationName, setEditingLocationName] = useState('')
@@ -278,14 +279,14 @@ export default function App() {
 
   return <div className="app-shell">
     <header className="topbar">
-      <div className="brand"><div className="brand-mark"><span></span><span></span><span></span></div><div><div className="brand-name">STRINGING<span>DESK</span></div><div className="brand-subtitle">Badminton service tracker</div></div></div><nav className="main-nav"><button className={activeTab === 'jobs' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('jobs')}>Jobs</button><button className={activeTab === 'customers' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('customers')}>Customers</button><button className={activeTab === 'inventory' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('inventory')}>Inventory</button><button className={activeTab === 'locations' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('locations')}>Locations</button></nav>
+      <div className="brand"><div className="brand-mark"><span></span><span></span><span></span></div><div><div className="brand-name">STRINGING<span>DESK</span></div><div className="brand-subtitle">Badminton service tracker</div></div></div><nav className="main-nav"><button className={activeTab === 'jobs' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('jobs')}>Jobs</button><button className={activeTab === 'customers' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('customers')}>Customers</button><button className={activeTab === 'inventory' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('inventory')}>Inventory</button><button className={activeTab === 'locations' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('locations')}>Locations</button><button className={activeTab === 'metrics' ? 'nav-tab active' : 'nav-tab'} onClick={() => setActiveTab('metrics')}>Metrics</button></nav>
       <div className="topbar-actions"><button className="icon-button" title="Help"><CircleHelp size={19} /></button></div>
     </header>
     <main className="page">
-      <section className="intro"><div><p className="eyebrow">{activeTab === 'jobs' ? 'WORKSPACE / TODAY' : activeTab === 'inventory' ? 'STOCKROOM / INVENTORY' : activeTab === 'customers' ? 'CUSTOMER DIRECTORY' : 'SETTINGS / LOCATIONS'}</p><h1>{activeTab === 'jobs' ? 'Keep every racket moving.' : activeTab === 'inventory' ? 'Know what is on hand.' : activeTab === 'customers' ? 'Know your regulars.' : 'Choose where jobs happen.'}</h1><p className="intro-copy">{activeTab === 'jobs' ? 'A clear view of customers, setups, and pickups — all in one place.' : activeTab === 'inventory' ? 'Manage your strings and colours before taking on the next job.' : activeTab === 'customers' ? 'Select a customer to see their most recent stringing history.' : 'Manage the pickup and drop-off locations available to your customers.'}</p></div><div className="date-stamp"><CalendarDays size={17} /><span>{new Intl.DateTimeFormat('en-CA', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</span></div></section>
+      <section className="intro"><div><p className="eyebrow">{activeTab === 'jobs' ? 'WORKSPACE / TODAY' : activeTab === 'inventory' ? 'STOCKROOM / INVENTORY' : activeTab === 'customers' ? 'CUSTOMER DIRECTORY' : activeTab === 'metrics' ? 'BUSINESS / METRICS' : 'SETTINGS / LOCATIONS'}</p><h1>{activeTab === 'jobs' ? 'Keep every racket moving.' : activeTab === 'inventory' ? 'Know what is on hand.' : activeTab === 'customers' ? 'Know your regulars.' : activeTab === 'metrics' ? 'See how it is going.' : 'Choose where jobs happen.'}</h1><p className="intro-copy">{activeTab === 'jobs' ? 'A clear view of customers, setups, and pickups — all in one place.' : activeTab === 'inventory' ? 'Manage your strings and colours before taking on the next job.' : activeTab === 'customers' ? 'Select a customer to see their most recent stringing history.' : activeTab === 'metrics' ? 'Strings, tensions, revenue and costs, by year or all time.' : 'Manage the pickup and drop-off locations available to your customers.'}</p></div><div className="date-stamp"><CalendarDays size={17} /><span>{new Intl.DateTimeFormat('en-CA', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</span></div></section>
       {error && <div className="alert"><span>{error}</span><button onClick={() => setError('')}><X size={16} /></button></div>}
       {activeTab === 'customers' && <section className="customer-revenue-section"><div><p className="eyebrow">REVENUE OVERVIEW</p><h2>Total customer revenue <strong>${totalCustomerRevenue.toFixed(2)}</strong></h2></div><div className="customer-revenue-list">{pastCustomers.map(([key, customer]) => <div className="customer-revenue-row" key={key}><span>{customer.customer_name || customer.phone_number}</span><strong>${(customerRevenue.get(key) || 0).toFixed(2)}</strong></div>)}</div></section>}
-      {activeTab === 'locations' ? <LocationsPanel locations={locations} locationName={locationName} setLocationName={setLocationName} editingLocationId={editingLocationId} editingLocationName={editingLocationName} setEditingLocationName={setEditingLocationName} onAdd={addLocation} onStartEdit={startLocationEdit} onSave={saveLocationEdit} onCancel={() => setEditingLocationId(null)} onRemove={removeLocation} /> : activeTab === 'jobs' ? <section className="dashboard-grid">
+      {activeTab === 'metrics' ? <Metrics jobs={jobs} inventory={inventory} loading={loading} /> : activeTab === 'locations' ? <LocationsPanel locations={locations} locationName={locationName} setLocationName={setLocationName} editingLocationId={editingLocationId} editingLocationName={editingLocationName} setEditingLocationName={setEditingLocationName} onAdd={addLocation} onStartEdit={startLocationEdit} onSave={saveLocationEdit} onCancel={() => setEditingLocationId(null)} onRemove={removeLocation} /> : activeTab === 'jobs' ? <section className="dashboard-grid">
         <form className="card form-card" onSubmit={submit}>
           <div className="card-heading"><div><p className="eyebrow">NEW ENTRY</p><h2>Add a stringing job</h2></div><div className="heading-icon"><Plus size={18} /></div></div>
           <div className="section-label"><UserRound size={15} /> Customer</div>

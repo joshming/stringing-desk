@@ -301,6 +301,41 @@ async def set_reel_size(inventory_id: int, payload: ReelSize, db: Database) -> d
     return await get_inventory(db, inventory_id)
 
 
+@app.get("/api/reel-costs")
+async def list_reel_costs(db: Database) -> list[dict]:
+    """Every reel, past and current, with its cost and the date it was opened."""
+    inventory = (await db.prepare("SELECT id, string_name, colours, reels_by_colour FROM inventory").run()).results
+    past = (await db.prepare("SELECT inventory_id, colour, cost_cents, replaced_at FROM past_reels ORDER BY id").run()).results
+    first_jobs = (await db.prepare(
+        "SELECT string_name, colour, MIN(created_at) AS first_used FROM jobs WHERE uses_inventory = 1 GROUP BY string_name, colour"
+    ).run()).results
+    names = {row["id"]: row["string_name"] for row in inventory}
+    first_used = {(row["string_name"], row["colour"]): row["first_used"] for row in first_jobs}
+    last_replaced: dict[tuple[int, str], str] = {}
+    reels = []
+
+    def add(inventory_id: int, colour: str, cost_cents: int | None) -> None:
+        # A reel was opened when the one before it was replaced. The first has no recorded
+        # date, so the first job that used it stands in.
+        name = names.get(inventory_id)
+        replaced = last_replaced.get((inventory_id, colour))
+        reels.append({
+            "string_name": name, "colour": colour,
+            "cost": None if cost_cents is None else cost_cents / 100,
+            "opened_at": replaced or first_used.get((name, colour)),
+            "estimated": replaced is None,
+        })
+
+    for row in past:
+        add(row["inventory_id"], row["colour"], row["cost_cents"])
+        last_replaced[(row["inventory_id"], row["colour"])] = row["replaced_at"]
+    for row in inventory:
+        current = json.loads(row["reels_by_colour"])
+        for colour in sorted({*json.loads(row["colours"]), *current}):
+            add(row["id"], colour, current.get(colour, {}).get("cost_cents"))
+    return reels
+
+
 @app.post("/api/inventory", status_code=201)
 async def create_inventory(payload: InventoryString, db: Database) -> dict:
     """Add a string. If that brand and model already exist, add the new colours to it."""
