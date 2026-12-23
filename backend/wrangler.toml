@@ -13,5 +13,5 @@ binding = "DB"
 database_name = "stringing-desk"
 # Replace with the ID printed by `npx wrangler d1 create stringing-desk`.
 # Local development works with this placeholder.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "a7696a6c-8f8f-4630-bf3d-34c8f3ea6cf6"
 migrations_dir = "migrations"
