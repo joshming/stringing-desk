@@ -39,14 +39,26 @@ For live reload while editing the frontend, leave that running, start `npm run d
    npm run deploy
    ```
 
-4. Restrict who can open it with Cloudflare Access (Zero Trust must be enabled on your account):
-   1. In the dashboard, go to **Workers & Pages** and select **stringing-desk**.
-   2. Open the **Access** tab and select **Protect this Worker behind Access**.
-   3. Choose **All traffic**. **Previews only** would leave the live site open.
-   4. Choose a policy that allows only the people you want, then select **Apply Access**.
-   5. Open the site in a private window and confirm that it asks you to sign in.
+4. Require sign-in with Cloudflare Access. Everyone on the list below is a stringer with full access, and everyone else is refused.
 
-   See [Cloudflare's instructions](https://developers.cloudflare.com/workers/configuration/cloudflare-access/).
+   Create the list of stringers. In the Cloudflare dashboard, open **Zero Trust** (enable it if asked):
+   1. Go to **Access controls > Policies** and select **Add a policy**.
+   2. Name it `Stringers` and set the action to **Allow**.
+   3. Add an **Include** rule with the selector **Emails**, and enter each stringer's exact email address. Don't use **Everyone**, or an email domain such as `gmail.com`, which would let strangers in.
+   4. Save.
+
+   Choose how stringers sign in, under **Integrations > Identity providers > Add new identity provider**. Either:
+   - **One-time PIN**: Cloudflare emails a code at each sign-in. There is nothing else to set up.
+   - **Google**: follow [Cloudflare's Google instructions](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/google/) to create an OAuth client.
+
+   Protect the site:
+   1. Go to **Workers & Pages > stringing-desk > Access** and select **Protect this Worker behind Access**.
+   2. Choose **All traffic**. **Previews only** would leave the live site open.
+   3. Select the existing `Stringers` policy, and no others, then **Apply Access**.
+
+   Check it in a private window: the site and `/api/jobs` must both ask you to sign in, your address must work, and an address that isn't listed must not.
+
+   To add or remove a stringer later, edit the `Stringers` policy. Someone you remove may stay signed in until their session expires.
 
 Run `npm run deploy` again to publish later changes. If you add a file to `backend/migrations/`, run `npm run db:migrate:remote` first.
 
